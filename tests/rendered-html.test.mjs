@@ -52,7 +52,7 @@ test("moves directional ghost effects without reshuffling the tiles", async () =
   assert.match(movement, /pattern === "left" \|\| pattern === "right"/);
   assert.match(movement, /distanceFromCenter/);
   assert.match(ghostEffects, /moveTilesToward\(board, pattern, boardRows, boardCols\)/);
-  assert.match(ghostEffects, /effect === "smile"[\s\S]*arrangeVeryEasy/);
+  assert.match(ghostEffects, /effect === "smile"[\s\S]*arrangeVeryEasy\(buildBoard\(level, difficultyId\), boardRows, boardCols\)/);
   assert.match(ghostEffects, /effect === "angry"[\s\S]*buildBoard/);
   assert.match(ghostEffects, /effect === "horizontal"[\s\S]*splitRemaining/);
   assert.match(ghostEffects, /effect === "vertical"[\s\S]*splitRemaining/);
@@ -117,6 +117,35 @@ test("does not draw the same ghost effect twice within a level", async () => {
   assert.equal(draw.drawGhostEffectIndex(allButLast, () => 0), draw.GHOST_EFFECTS.length - 1);
   assert.match(source, /usedGhostEffectsRef\.current\.add\(GHOST_EFFECTS\[selectedEffectIndex\]\.id\)/);
   assert.ok((source.match(/usedGhostEffectsRef\.current = new Set\(\)/g) ?? []).length >= 3);
+});
+
+test("offers persisted developer controls and manual ghost selection", async () => {
+  const source = await readFile(pageUrl, "utf8");
+
+  assert.match(source, /const DEVELOPER_MODE_KEY = "sichuan-ghost-developer-mode-v1"/);
+  assert.match(source, /setDeveloperMode\(storedDeveloperMode\)/);
+  assert.match(source, /aria-label="開發者模式設定"/);
+  assert.match(source, /developerMode && <button className="developer-cheat"/);
+  assert.match(source, /<kbd>Ins<\/kbd>/);
+  assert.match(source, /stage: "choosing"/);
+  assert.match(source, /const chooseDeveloperGhostEffect/);
+  assert.match(source, /onClick=\{\(\) => chooseDeveloperGhostEffect\(index\)\}/);
+});
+
+test("pauses the countdown behind a dancing cockatoo cover", async () => {
+  const [source, css] = await Promise.all([
+    readFile(pageUrl, "utf8"),
+    readFile(cssUrl, "utf8"),
+  ]);
+
+  assert.match(source, /type Phase = "playing" \| "paused"/);
+  assert.match(source, /phase !== "playing"\) return;[\s\S]*window\.setInterval/);
+  assert.match(source, /const pauseGame/);
+  assert.match(source, /const resumeGame/);
+  assert.match(source, /phase === "paused" &&/);
+  assert.match(source, /className="pause-dance" role="img" aria-label="蔡小白鸚鵡正在跳舞"/);
+  assert.match(css, /\.pause-dance>span[\s\S]*cockatoo-sou1\.png/);
+  assert.match(css, /@keyframes parrot-dance/);
 });
 
 test("moves inward and outward effects to radial slots without changing the tiles", async () => {
@@ -300,7 +329,7 @@ test("offers scored board-size difficulties and lightweight match effects", asyn
   assert.match(source, /difficulty: DifficultyId/);
   assert.match(source, /className="match-path-core"/);
   assert.match(source, /const path = findMatchPath\(board, selected, index, boardRows, boardCols\)/);
-  assert.match(source, /const GAME_VERSION = "1\.4\.2"/);
+  assert.match(source, /const GAME_VERSION = "1\.5\.0"/);
   assert.match(source, /className="menu-version">版本 v\{GAME_VERSION\}/);
   assert.match(source, /className="menu-seal" role="img" aria-label="一索鸚鵡"/);
   assert.match(css, /\.tile\.selected::after/);

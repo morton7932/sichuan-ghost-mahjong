@@ -3,7 +3,7 @@
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const START_TIME = 240;
-const GAME_VERSION = "1.4.2";
+const GAME_VERSION = "1.5.0";
 const BOARD_MARGIN = 1;
 const GHOST_GAP = 1;
 
@@ -80,14 +80,14 @@ type Tile = {
   corner: string;
   group: TileGroup;
 };
-type Phase = "playing" | "ghost" | "levelup" | "over";
+type Phase = "playing" | "paused" | "ghost" | "levelup" | "over";
 type Screen = "menu" | "game" | "leaderboard" | "exit";
 type GhostEffectId = "smile" | "angry" | "up" | "down" | "left" | "right" | "in" | "out" | "horizontal" | "vertical";
 type GhostDraw = {
   sourceBoard: (Tile | null)[];
   selectedIndex: number;
   activeIndex: number;
-  stage: "spinning" | "result";
+  stage: "choosing" | "spinning" | "result";
 };
 type PathPoint = { row: number; col: number };
 type MatchEffect = {
@@ -130,6 +130,7 @@ const RANKING_KEY = "sichuan-ghost-ranking-v1";
 const RECORD_FORMAT = "sichuan-ghost-mahjong-record";
 const AUDIO_SETTINGS_KEY = "sichuan-ghost-audio-v1";
 const DISPLAY_SETTINGS_KEY = "sichuan-ghost-display-v1";
+const DEVELOPER_MODE_KEY = "sichuan-ghost-developer-mode-v1";
 const DEFAULT_MUSIC_VOLUME = 85;
 const DEFAULT_SOUND_VOLUME = 100;
 
@@ -228,6 +229,14 @@ function readAudioSettings(): AudioSettings {
 
 function writeAudioSettings(settings: AudioSettings) {
   try { window.localStorage.setItem(AUDIO_SETTINGS_KEY, JSON.stringify(settings)); } catch { /* 儲存停用時仍可調整本次音訊 */ }
+}
+
+function readDeveloperMode(): boolean {
+  try { return window.localStorage.getItem(DEVELOPER_MODE_KEY) === "true"; } catch { return false; }
+}
+
+function writeDeveloperMode(enabled: boolean) {
+  try { window.localStorage.setItem(DEVELOPER_MODE_KEY, String(enabled)); } catch { /* 本機儲存停用時僅套用本次設定 */ }
 }
 
 function normalizeVolume(value: unknown, fallback: number): number {
@@ -520,11 +529,15 @@ function arrangeVeryEasy(board: (Tile | null)[], rows: number, cols: number): (T
   const result: (Tile | null)[] = Array(rows * cols).fill(null);
   const obviousPairCount = Math.ceil(pairs.length * 0.62);
   const used = new Set<number>();
-  const slots = innerBoardSlots(rows, cols);
+  const extraSpace = BOARD_MARGIN * 2 + GHOST_GAP;
+  const slots = initialBoardSlots(rows - extraSpace, cols - extraSpace);
   let cursor = 0;
 
   pairs.slice(0, obviousPairCount).forEach(([a, b]) => {
-    while (slots[cursor] % cols === cols - BOARD_MARGIN - 1 || used.has(slots[cursor]) || used.has(slots[cursor + 1])) cursor += 1;
+    while (
+      cursor + 1 < slots.length &&
+      (Math.floor(slots[cursor] / cols) !== Math.floor(slots[cursor + 1] / cols) || used.has(slots[cursor]) || used.has(slots[cursor + 1]))
+    ) cursor += 1;
     result[slots[cursor]] = board[a];
     result[slots[cursor + 1]] = board[b];
     used.add(slots[cursor]);
@@ -646,7 +659,7 @@ function splitRemaining(board: (Tile | null)[], split: "horizontal" | "vertical"
 function applyGhostEffect(effect: GhostEffectId, board: (Tile | null)[], level: number, difficultyId: DifficultyId) {
   const { rows, cols } = difficultyById(difficultyId);
   const { rows: boardRows, cols: boardCols } = boardDimensions(rows, cols);
-  if (effect === "smile") return { board: arrangeVeryEasy(board, boardRows, boardCols), bonus: 0, name: "笑臉：牌局變得容易" };
+  if (effect === "smile") return { board: arrangeVeryEasy(buildBoard(level, difficultyId), boardRows, boardCols), bonus: 0, name: "笑臉：補滿牌桌並排成好消隊形" };
   if (effect === "angry") return { board: buildBoard(level, difficultyId), bonus: 32, name: "生氣：重新塞滿牌桌" };
   if (effect === "horizontal") return { board: splitRemaining(board, "horizontal", boardRows, boardCols), bonus: 0, name: "上下分邊" };
   if (effect === "vertical") return { board: splitRemaining(board, "vertical", boardRows, boardCols), bonus: 0, name: "左右分邊" };
@@ -772,6 +785,7 @@ export default function Home() {
   const [musicVolume, setMusicVolume] = useState(DEFAULT_MUSIC_VOLUME);
   const [soundVolume, setSoundVolume] = useState(DEFAULT_SOUND_VOLUME);
   const [displayMode, setDisplayMode] = useState<DisplayMode>("standard");
+  const [developerMode, setDeveloperMode] = useState(false);
   const [difficulty, setDifficulty] = useState<DifficultyId>(DEFAULT_DIFFICULTY);
   const [level, setLevel] = useState(1);
   const [time, setTime] = useState(START_TIME);
@@ -889,6 +903,7 @@ export default function Home() {
       const storedRankings = readRankings();
       const audioSettings = readAudioSettings();
       const storedDisplayMode = readDisplayMode();
+      const storedDeveloperMode = readDeveloperMode();
       setSavedProgress(save);
       setRankings(storedRankings);
       setMusicEnabled(audioSettings.music);
@@ -896,6 +911,7 @@ export default function Home() {
       setMusicVolume(audioSettings.musicVolume);
       setSoundVolume(audioSettings.soundVolume);
       setDisplayMode(storedDisplayMode);
+      setDeveloperMode(storedDeveloperMode);
       musicEnabledRef.current = audioSettings.music;
       soundEnabledRef.current = audioSettings.sound;
       musicVolumeRef.current = audioSettings.musicVolume;
@@ -953,6 +969,14 @@ export default function Home() {
   const updateDisplayMode = useCallback((mode: DisplayMode) => {
     setDisplayMode(mode);
     writeDisplayMode(mode);
+  }, []);
+
+  const toggleDeveloperMode = useCallback(() => {
+    setDeveloperMode((current) => {
+      const next = !current;
+      writeDeveloperMode(next);
+      return next;
+    });
   }, []);
 
   const charge = useCallback((cost: number) => {
@@ -1096,6 +1120,19 @@ export default function Home() {
     if (soundEnabledRef.current) playSoundEffect("gameover");
   }, [phase, screen]);
 
+  const pauseGame = useCallback(() => {
+    if (screen !== "game" || phase !== "playing" || matchEffect || clearingIndexes.length > 0) return;
+    setSelected(null);
+    setPhase("paused");
+    setMessage("牌局暫停中，倒數時間已停止");
+  }, [clearingIndexes.length, matchEffect, phase, screen]);
+
+  const resumeGame = useCallback(() => {
+    if (screen !== "game" || phase !== "paused") return;
+    setPhase("playing");
+    setMessage("牌局繼續：倒數時間重新開始");
+  }, [phase, screen]);
+
   useEffect(() => {
     if (screen !== "game" || phase !== "playing") return;
     const timer = window.setInterval(() => {
@@ -1164,16 +1201,38 @@ export default function Home() {
     return () => window.clearTimeout(rescue);
   }, [board, boardCols, boardRows, phase, remaining, screen]);
 
+  const revealGhostEffect = useCallback(async (selectedEffectIndex: number, sourceBoard: (Tile | null)[], token: number) => {
+    setGhostDraw({ sourceBoard, selectedIndex: selectedEffectIndex, activeIndex: selectedEffectIndex, stage: "result" });
+    if (soundEnabledRef.current) playSoundEffect("reveal");
+    await new Promise((resolve) => window.setTimeout(resolve, 3000));
+    if (ghostTokenRef.current !== token) return;
+
+    const chosen = GHOST_EFFECTS[selectedEffectIndex];
+    const effect = applyGhostEffect(chosen.id, sourceBoard, level, difficulty);
+    setBoard(effect.board);
+    if (effect.bonus) setTime((current) => current + effect.bonus);
+    setMessage(`鬼臉效果｜${effect.name}${effect.bonus ? `，補償 ${effect.bonus} 秒` : ""}！`);
+    setGhostDraw(null);
+    setPhase("playing");
+  }, [difficulty, level]);
+
   const triggerGhostEffect = useCallback((sourceBoard: (Tile | null)[]) => {
-    const selectedEffectIndex = drawGhostEffectIndex(usedGhostEffectsRef.current);
-    usedGhostEffectsRef.current.add(GHOST_EFFECTS[selectedEffectIndex].id);
     const token = ghostTokenRef.current + 1;
     ghostTokenRef.current = token;
     setBoard(sourceBoard);
     setPhase("ghost");
+    if (soundEnabledRef.current) playSoundEffect("ghost");
+
+    if (developerMode) {
+      setGhostDraw({ sourceBoard, selectedIndex: -1, activeIndex: -1, stage: "choosing" });
+      setMessage("開發者模式：請選擇鬼臉效果");
+      return;
+    }
+
+    const selectedEffectIndex = drawGhostEffectIndex(usedGhostEffectsRef.current);
+    usedGhostEffectsRef.current.add(GHOST_EFFECTS[selectedEffectIndex].id);
     setGhostDraw({ sourceBoard, selectedIndex: selectedEffectIndex, activeIndex: 0, stage: "spinning" });
     setMessage("鬼面輪盤轉動中…");
-    if (soundEnabledRef.current) playSoundEffect("ghost");
 
     void (async () => {
       const totalSteps = 28;
@@ -1188,20 +1247,15 @@ export default function Home() {
         if (soundEnabledRef.current) playSoundEffect("tick");
       }
       if (ghostTokenRef.current !== token) return;
-      setGhostDraw((current) => current ? { ...current, activeIndex: selectedEffectIndex, stage: "result" } : current);
-      if (soundEnabledRef.current) playSoundEffect("reveal");
-      await new Promise((resolve) => window.setTimeout(resolve, 3000));
-      if (ghostTokenRef.current !== token) return;
-
-      const chosen = GHOST_EFFECTS[selectedEffectIndex];
-      const effect = applyGhostEffect(chosen.id, sourceBoard, level, difficulty);
-      setBoard(effect.board);
-      if (effect.bonus) setTime((current) => current + effect.bonus);
-      setMessage(`鬼臉效果｜${effect.name}${effect.bonus ? `，補償 ${effect.bonus} 秒` : ""}！`);
-      setGhostDraw(null);
-      setPhase("playing");
+      await revealGhostEffect(selectedEffectIndex, sourceBoard, token);
     })();
-  }, [difficulty, level]);
+  }, [developerMode, revealGhostEffect]);
+
+  const chooseDeveloperGhostEffect = useCallback((selectedEffectIndex: number) => {
+    if (!developerMode || phase !== "ghost" || ghostDraw?.stage !== "choosing") return;
+    const token = ghostTokenRef.current;
+    void revealGhostEffect(selectedEffectIndex, ghostDraw.sourceBoard, token);
+  }, [developerMode, ghostDraw, phase, revealGhostEffect]);
 
   const selectTile = useCallback((index: number) => {
     if (inputLocked || !board[index]) return;
@@ -1338,16 +1392,28 @@ export default function Home() {
     if (soundEnabledRef.current) playSoundEffect("cheat");
   }, [board, charge, inputLocked]);
 
+  const addDeveloperTime = useCallback(() => {
+    if (screen !== "game" || phase === "over") return;
+    setTime((current) => current + 10);
+    setLastTimeGain(10);
+    setTimeGainPulse((current) => current + 1);
+    setMessage("開發者加時：增加 10 秒");
+    if (soundEnabledRef.current) playSoundEffect("bonus");
+  }, [phase, screen]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (screen !== "game" || event.repeat || showRules) return;
       const key = event.key.toLowerCase();
+      if (key === "p") {
+        event.preventDefault();
+        if (phase === "paused") resumeGame();
+        else pauseGame();
+        return;
+      }
       if (key === "insert") {
         event.preventDefault();
-        if (phase !== "over") {
-          setTime((current) => current + 10);
-          if (soundEnabledRef.current) playSoundEffect("bonus");
-        }
+        addDeveloperTime();
         return;
       }
       if (!["w", "a", "s", "d"].includes(key)) return;
@@ -1359,7 +1425,7 @@ export default function Home() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showRules, phase, screen, activateA, activateD, activateS, activateW]);
+  }, [showRules, phase, screen, activateA, activateD, activateS, activateW, addDeveloperTime, pauseGame, resumeGame]);
 
   useEffect(() => {
     if (screen !== "game" || phase !== "over" || rankingRecordedRef.current) return;
@@ -1522,6 +1588,14 @@ export default function Home() {
                   </button>
                 </div>
               </section>
+              <section className="developer-settings" aria-label="開發者模式設定">
+                <div><strong>開發者模式</strong><small>測試鬼臉效果與加時功能</small></div>
+                <button type="button" className={developerMode ? "active" : ""} aria-pressed={developerMode} onClick={toggleDeveloperMode}>
+                  <span aria-hidden="true">⌘</span>
+                  <b>{developerMode ? "已開啟" : "已關閉"}</b>
+                  <small>{developerMode ? "鬼臉可自選，秘技區顯示 +10 秒" : "維持一般隨機遊玩方式"}</small>
+                </button>
+              </section>
               <section className="record-transfer" aria-label="遊戲紀錄備份">
                 <h3>遊戲紀錄與下載</h3>
                 <p className="record-description">備份檔會同時保存進度與排行榜；匯入時會取代這台瀏覽器的現有紀錄。</p>
@@ -1572,6 +1646,7 @@ export default function Home() {
         </div>
         <div className="header-actions">
           <button className="text-button" onClick={() => setShowRules(true)}>玩法說明</button>
+          <button className="text-button pause-button" onClick={phase === "paused" ? resumeGame : pauseGame} disabled={phase !== "playing" && phase !== "paused"}>{phase === "paused" ? "繼續" : "暫停"}</button>
           <button className="text-button settle-button" onClick={finishCurrentGame}>結算本局</button>
           <button className="text-button" onClick={returnToMenu}>主選單</button>
         </div>
@@ -1651,6 +1726,7 @@ export default function Home() {
           <button onClick={activateA} disabled={inputLocked}><kbd>A</kbd><span><strong>同花消牌</strong><small>先選牌，再消同牌</small></span><em>−30秒</em></button>
           <button onClick={activateS} disabled={inputLocked}><kbd>S</kbd><span><strong>移位大法</strong><small>重排所有麻將</small></span><em>−70秒</em></button>
           <button onClick={activateD} disabled={inputLocked}><kbd>D</kbd><span><strong>乾坤挪移</strong><small>暗換部分位置</small></span><em>−50秒</em></button>
+          {developerMode && <button className="developer-cheat" onClick={addDeveloperTime} disabled={phase === "over"}><kbd>Ins</kbd><span><strong>開發者加時</strong><small>增加測試時間</small></span><em>＋10秒</em></button>}
           <div className="cheat-note">秘技消牌不會增加時間</div>
         </aside>
       </div>
@@ -1659,28 +1735,48 @@ export default function Home() {
         <div className="overlay ghost-wheel-overlay" role="dialog" aria-modal="true" aria-labelledby="ghost-wheel-title">
           <div className={`ghost-wheel-card ${ghostDraw.stage}`}>
             <span className="eyebrow">GHOST JACKPOT</span>
-            <h2 id="ghost-wheel-title">鬼面輪盤</h2>
-            <p>{ghostDraw.stage === "spinning" ? "十種變局，命運選一種" : "鬼面已作出選擇"}</p>
+            <h2 id="ghost-wheel-title">{ghostDraw.stage === "choosing" ? "開發者選擇" : "鬼面輪盤"}</h2>
+            <p>{ghostDraw.stage === "choosing" ? "選擇這次要測試的鬼臉效果" : ghostDraw.stage === "spinning" ? "十種變局，命運選一種" : "鬼面已作出選擇"}</p>
             <div className="ghost-wheel-grid" aria-live="polite">
               {GHOST_EFFECTS.map((effect, index) => {
                 const active = ghostDraw.activeIndex === index;
                 const winner = ghostDraw.stage === "result" && ghostDraw.selectedIndex === index;
-                return (
+                const content = <><span>{effect.symbol}</span><strong>{effect.label}</strong><small>{effect.detail}</small></>;
+                return ghostDraw.stage === "choosing" ? (
+                  <button type="button" className="ghost-option developer-choice" key={effect.id} onClick={() => chooseDeveloperGhostEffect(index)}>
+                    {content}
+                  </button>
+                ) : (
                   <div className={`ghost-option ${active ? "active" : ""} ${winner ? "winner" : ""}`} key={effect.id}>
-                    <span>{effect.symbol}</span>
-                    <strong>{effect.label}</strong>
-                    <small>{effect.detail}</small>
+                    {content}
                   </div>
                 );
               })}
             </div>
             <div className="ghost-wheel-status">
               <i />
-              {ghostDraw.stage === "spinning"
+              {ghostDraw.stage === "choosing"
+                ? "開發者模式｜點擊一個效果"
+                : ghostDraw.stage === "spinning"
                 ? "輪盤轉動中…"
                 : `抽中｜${GHOST_EFFECTS[ghostDraw.selectedIndex].label}・${GHOST_EFFECTS[ghostDraw.selectedIndex].detail}`}
               <i />
             </div>
+          </div>
+        </div>
+      )}
+
+      {phase === "paused" && (
+        <div className="overlay pause-overlay" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+          <div className="pause-card">
+            <div className="pause-dance" role="img" aria-label="蔡小白鸚鵡正在跳舞">
+              <i>♪</i><span /><i>♫</i>
+            </div>
+            <p>倒數時間已停止</p>
+            <h2 id="pause-title">牌局暫停</h2>
+            <small>蔡小白先跳一小段，準備好再回牌桌</small>
+            <button type="button" onClick={resumeGame}>繼續遊戲</button>
+            <em>也可以按 P 繼續</em>
           </div>
         </div>
       )}
@@ -1702,7 +1798,7 @@ export default function Home() {
             </div>
             <div className="ghost-rules">
               <div><span className="mini-ghost smile-mini">鬼</span><p><strong>每關兩組鬼臉牌</strong>每次觸發，鬼面輪盤會從笑臉、生氣與各種集中／分邊效果中隨機選一個。</p></div>
-              <div><span className="mini-ghost angry-mini">變</span><p><strong>隨機變局</strong>生氣會補滿牌並補時間；笑臉會排成好消的隊形，其餘效果移動現有牌。</p></div>
+              <div><span className="mini-ghost angry-mini">變</span><p><strong>隨機變局</strong>生氣會補滿牌並補時間；笑臉會補滿牌並排成好消隊形，其餘效果移動現有牌。</p></div>
             </div>
             <button className="primary-button" onClick={() => setShowRules(false)}>知道了，繼續牌局</button>
           </div>
