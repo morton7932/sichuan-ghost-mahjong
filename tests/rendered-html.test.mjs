@@ -139,13 +139,32 @@ test("pauses the countdown behind a dancing cockatoo cover", async () => {
   ]);
 
   assert.match(source, /type Phase = "playing" \| "paused"/);
-  assert.match(source, /phase !== "playing"\) return;[\s\S]*window\.setInterval/);
+  assert.match(source, /phase !== "playing" \|\| confirmation\) return;\s*const timer = window\.setInterval/);
   assert.match(source, /const pauseGame/);
   assert.match(source, /const resumeGame/);
   assert.match(source, /phase === "paused" &&/);
   assert.match(source, /className="pause-dance" role="img" aria-label="蔡小白鸚鵡正在跳舞"/);
   assert.match(css, /\.pause-dance>span[\s\S]*cockatoo-sou1\.png/);
   assert.match(css, /@keyframes parrot-dance/);
+});
+
+test("keeps the occupied slots and guarantees a move even when random shuffles fail", async () => {
+  const source = await readFile(pageUrl, "utf8");
+  const executable = ts.transpileModule(
+    source.slice(source.indexOf("function isDiagonalMatch"), source.indexOf("function arrangeEasy")) +
+    source.slice(source.indexOf("function shuffleOccupied"), source.indexOf("function normalizeSave")),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const { hasMove, shuffleWithMove } = Function(
+    `function shuffled(items) { return [...items]; }\n${executable}\nreturn { hasMove, shuffleWithMove };`,
+  )();
+  const blocked = ["a", "b", "d", "c", null, "a", "b", "d", "c"]
+    .map((kind, index) => kind === null ? null : { kind, uid: index });
+  assert.equal(hasMove(blocked, 3, 3), false);
+  const next = shuffleWithMove(blocked, 3, 3);
+  assert.equal(hasMove(next, 3, 3), true);
+  assert.deepEqual(next.map(Boolean), blocked.map(Boolean));
+  assert.deepEqual(next.filter(Boolean).map((tile) => tile.uid).sort(), [0, 1, 2, 3, 5, 6, 7, 8]);
 });
 
 test("moves inward and outward effects to radial slots without changing the tiles", async () => {
@@ -329,7 +348,7 @@ test("offers scored board-size difficulties and lightweight match effects", asyn
   assert.match(source, /difficulty: DifficultyId/);
   assert.match(source, /className="match-path-core"/);
   assert.match(source, /const path = findMatchPath\(board, selected, index, boardRows, boardCols\)/);
-  assert.match(source, /const GAME_VERSION = "1\.5\.0"/);
+  assert.match(source, /const GAME_VERSION = "1\.5\.1"/);
   assert.match(source, /className="menu-version">版本 v\{GAME_VERSION\}/);
   assert.match(source, /className="menu-seal" role="img" aria-label="一索鸚鵡"/);
   assert.match(css, /\.tile\.selected::after/);

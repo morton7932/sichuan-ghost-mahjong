@@ -214,6 +214,9 @@ button { font: inherit; }
 .new-game-actions { display: grid; grid-template-columns: 1fr 1.5fr; gap: 9px; }
 .new-game-actions button { padding: 12px; border: 1px solid var(--gold); color: #133c30; background: var(--gold); font-weight: 800; cursor: pointer; }
 .new-game-actions .secondary-result-button { color: #e6c36f; background: transparent; }
+.confirmation-card { position: fixed; inset: 0; width: min(440px,calc(100% - 32px)); max-height: calc(100% - 32px); margin: auto; overflow: auto; padding: clamp(20px,5vw,32px); }
+.confirmation-card::backdrop { background: rgba(2,22,18,.82); }
+.confirmation-card>p { color: #f4eddb; font-size: 15px; }
 .data-tools-card { width: min(560px,94vw); max-height: 91vh; overflow: auto; padding: 34px; border: 1px solid rgba(214,175,89,.55); color: #e6eee9; background: linear-gradient(145deg,#0c5a43,#063b31); box-shadow: 0 24px 70px rgba(0,0,0,.5),inset 0 0 45px rgba(0,0,0,.18); }
 .data-tools-card h2 { margin: 8px 0; color: #fff1c9; font-family: "Noto Serif TC","Songti TC",serif; font-size: 28px; }
 .data-tools-card>p { margin: 0 0 20px; color: #9ac1af; font: 12px/1.6 "Noto Sans TC","Microsoft JhengHei",sans-serif; }
