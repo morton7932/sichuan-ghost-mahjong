@@ -139,7 +139,7 @@ test("pauses the countdown behind a dancing cockatoo cover", async () => {
   ]);
 
   assert.match(source, /type Phase = "playing" \| "paused"/);
-  assert.match(source, /phase !== "playing" \|\| confirmation \|\| showRules\) return;\s*const timer = window\.setInterval/);
+  assert.match(source, /phase !== "playing" \|\| showDataTools \|\| confirmation\) return;\s*const timer = window\.setInterval/);
   assert.match(source, /const pauseGame/);
   assert.match(source, /const resumeGame/);
   assert.match(source, /phase === "paused" &&/);
@@ -348,7 +348,7 @@ test("offers scored board-size difficulties and lightweight match effects", asyn
   assert.match(source, /difficulty: DifficultyId/);
   assert.match(source, /className="match-path-core"/);
   assert.match(source, /const path = findMatchPath\(board, selected, index, boardRows, boardCols\)/);
-  assert.match(source, /const GAME_VERSION = "1\.5\.2"/);
+  assert.match(source, /const GAME_VERSION = "1\.6\.0"/);
   assert.match(source, /className="menu-version">版本 v\{GAME_VERSION\}/);
   assert.match(source, /className="menu-seal" role="img" aria-label="一索鸚鵡"/);
   assert.match(css, /\.tile\.selected::after/);
@@ -357,7 +357,7 @@ test("offers scored board-size difficulties and lightweight match effects", asyn
   assert.match(css, /prefers-reduced-motion/);
 });
 
-test("backs up progress and rankings and supports immediate score settlement", async () => {
+test("backs up progress and rankings and previews settlement with remaining time", async () => {
   const [source, css] = await Promise.all([
     readFile(pageUrl, "utf8"),
     readFile(cssUrl, "utf8"),
@@ -368,7 +368,9 @@ test("backs up progress and rankings and supports immediate score settlement", a
   assert.match(source, /rankings: Ranking\[\]/);
   assert.match(source, /匯出遊戲紀錄/);
   assert.match(source, /匯入遊戲紀錄/);
-  assert.match(source, /本局已結算：剩餘秒數不計入分數/);
+  assert.match(source, /inGame \? "結算本局" : "結算當前遊戲進度"/);
+  assert.match(source, /結算總分/);
+  assert.match(source, /writeGameRecord\(null, nextRankings\)/);
   assert.match(source, /className="text-button settle-button"/);
   assert.match(css, /\.record-transfer/);
   assert.match(css, /\.settle-button/);

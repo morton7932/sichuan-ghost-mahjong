@@ -3,7 +3,8 @@
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const START_TIME = 240;
-const GAME_VERSION = "1.5.2";
+const GAME_VERSION = "1.6.0";
+const POINTS_PER_REMAINING_SECOND = 5;
 const BOARD_MARGIN = 1;
 const GHOST_GAP = 1;
 
@@ -81,12 +82,7 @@ type Tile = {
   group: TileGroup;
 };
 type Phase = "playing" | "paused" | "ghost" | "levelup" | "over";
-type Confirmation = "newGame" | "settle";
-
-const CONFIRMATIONS = {
-  newGame: { message: "有進行中的遊戲進度，開始新的遊戲會覆蓋原進度，確定要開始新遊戲嗎？", label: "確認，選擇難度" },
-  settle: { message: "結算後會保存本局分數並清除遊戲進度，確定要結算本局嗎？", label: "結算本局" },
-};
+type Confirmation = "newGame" | SaveData;
 type Screen = "menu" | "game" | "leaderboard" | "exit";
 type GhostEffectId = "smile" | "angry" | "up" | "down" | "left" | "right" | "in" | "out" | "horizontal" | "vertical";
 type GhostDraw = {
@@ -787,15 +783,19 @@ function writeSave(save: SaveData): boolean {
   }
 }
 
-function writeImportedRecord(progress: SaveData | null, rankings: Ranking[]): boolean {
-  let previousSave: string | null = null;
-  let previousRankings: string | null = null;
+function writeGameRecord(progress: SaveData | null, rankings: Ranking[]): boolean {
+  let previousSave: string | null;
+  let previousRankings: string | null;
   try {
     previousSave = window.localStorage.getItem(SAVE_KEY);
     previousRankings = window.localStorage.getItem(RANKING_KEY);
+  } catch {
+    return false;
+  }
+  try {
+    window.localStorage.setItem(RANKING_KEY, JSON.stringify(rankings));
     if (progress) window.localStorage.setItem(SAVE_KEY, JSON.stringify(progress));
     else window.localStorage.removeItem(SAVE_KEY);
-    window.localStorage.setItem(RANKING_KEY, JSON.stringify(rankings));
     return true;
   } catch {
     try {
@@ -808,17 +808,29 @@ function writeImportedRecord(progress: SaveData | null, rankings: Ranking[]): bo
   }
 }
 
-function GameConfirmation({ kind, onCancel, onConfirm }: { kind: Confirmation; onCancel: () => void; onConfirm: () => void }) {
+function GameConfirmation({ message, label, progress, onCancel, onConfirm }: {
+  message: string;
+  label: string;
+  progress?: SaveData;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = dialogRef.current;
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
-  const { message, label } = CONFIRMATIONS[kind];
   return (
     <dialog ref={dialogRef} className="new-game-card confirmation-card" aria-label={message} onCancel={(event) => { event.preventDefault(); onCancel(); }}>
       <p>{message}</p>
+      {progress && (
+        <dl className="settlement-summary">
+          <div><dt>原有分數</dt><dd>{progress.score.toLocaleString("zh-TW")} 分</dd></div>
+          <div><dt>剩餘 {progress.time} 秒 × {POINTS_PER_REMAINING_SECOND} 分</dt><dd>＋{(progress.time * POINTS_PER_REMAINING_SECOND).toLocaleString("zh-TW")} 分</dd></div>
+          <div><dt>結算總分</dt><dd>{(progress.score + progress.time * POINTS_PER_REMAINING_SECOND).toLocaleString("zh-TW")} 分</dd></div>
+        </dl>
+      )}
       <div className="new-game-actions">
         <button type="button" className="secondary-result-button" onClick={onCancel}>取消</button>
         <button type="button" onClick={onConfirm}>{label}</button>
@@ -859,6 +871,7 @@ export default function Home() {
   const [showRules, setShowRules] = useState(false);
   const [showNewGameSetup, setShowNewGameSetup] = useState(false);
   const [showDataTools, setShowDataTools] = useState(false);
+  const [settlementNotice, setSettlementNotice] = useState<RecordNotice | null>(null);
   const [compactBoard, setCompactBoard] = useState(false);
   const [boardOffset, setBoardOffset] = useState<PathPoint>({ row: 0.5, col: 0.5 });
   const [levelBonus, setLevelBonus] = useState(0);
@@ -901,7 +914,7 @@ export default function Home() {
       : { row: point.row + boardOffset.row, col: point.col + boardOffset.col });
   }, [boardOffset, compactBoard, matchEffect]);
   const progress = ((rows * cols - remaining) / (rows * cols)) * 100;
-  const inputLocked = phase !== "playing" || time === 0 || showRules || confirmation !== null || matchEffect !== null || clearingIndexes.length > 0;
+  const inputLocked = phase !== "playing" || time === 0 || showDataTools || confirmation !== null || matchEffect !== null || clearingIndexes.length > 0;
   const awardPoints = useCallback((base: number) => Math.round(base * multiplier), [multiplier]);
 
   useEffect(() => {
@@ -1108,6 +1121,25 @@ export default function Home() {
     setShowNewGameSetup(true);
   }, []);
 
+  const openDataTools = () => {
+    setShowNewGameSetup(false);
+    setSettlementNotice(null);
+    if (screen === "menu") setSavedProgress(readSave());
+    setShowDataTools(true);
+  };
+
+  const requestSettlement = () => {
+    setSettlementNotice(null);
+    if (screen === "game") {
+      if (phase !== "playing" || time === 0) return;
+      setConfirmation({ version: 2, playerName, difficulty, level, clearedLevels: level - 1, time, score, savedAt: new Date().toISOString() });
+    } else {
+      const progress = readSave();
+      setSavedProgress(progress);
+      if (progress) setConfirmation(progress);
+    }
+  };
+
   const exportGameRecord = useCallback(() => {
     const progress = readSave();
     const storedRankings = readRankings();
@@ -1146,7 +1178,7 @@ export default function Home() {
       const normalizedRankings = parsed.rankings.map(normalizeRanking);
       if (normalizedRankings.some((entry) => entry === null)) throw new Error("排行榜資料不完整或已損壞");
       const importedRankings = sortRankings(normalizedRankings as Ranking[]);
-      if (!writeImportedRecord(progress, importedRankings)) throw new Error("瀏覽器無法寫入本機儲存空間");
+      if (!writeGameRecord(progress, importedRankings)) throw new Error("瀏覽器無法寫入本機儲存空間");
 
       setSavedProgress(progress);
       setRankings(importedRankings);
@@ -1163,7 +1195,7 @@ export default function Home() {
     }
   }, []);
 
-  const endGame = useCallback((reason: "timeout" | "settled") => {
+  const endGame = useCallback(() => {
     if (screen !== "game" || phase === "over") return;
     ghostTokenRef.current += 1;
     animationTokenRef.current += 1;
@@ -1173,7 +1205,8 @@ export default function Home() {
     setSelected(null);
     setConfirmation(null);
     setShowRules(false);
-    setMessage(reason === "timeout" ? "時辰已到，再來一局吧" : "本局已結算：剩餘秒數不計入分數");
+    setShowDataTools(false);
+    setMessage("時辰已到，再來一局吧");
     try { window.localStorage.removeItem(SAVE_KEY); } catch { /* 儲存停用時仍可正常結算 */ }
     setSavedProgress(null);
     setPhase("over");
@@ -1195,16 +1228,16 @@ export default function Home() {
   }, [pauseReason, phase, screen]);
 
   useEffect(() => {
-    if (screen !== "game" || phase !== "playing" || confirmation || showRules) return;
+    if (screen !== "game" || phase !== "playing" || showDataTools || confirmation) return;
     const timer = window.setInterval(() => {
       setTime((current) => Math.max(0, current - 1));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [confirmation, phase, screen, showRules]);
+  }, [confirmation, phase, screen, showDataTools]);
 
   useEffect(() => {
     if (screen !== "game" || phase === "over" || time !== 0) return;
-    const expiry = window.setTimeout(() => endGame("timeout"), 0);
+    const expiry = window.setTimeout(endGame, 0);
     return () => window.clearTimeout(expiry);
   }, [endGame, phase, screen, time]);
 
@@ -1460,9 +1493,15 @@ export default function Home() {
     if (soundEnabledRef.current) playSoundEffect("bonus");
   }, [phase, screen, time]);
 
+  const setTestCountdown = () => {
+    if (!developerMode || inputLocked) return;
+    setTime(10);
+    setMessage("開發者測試：剩餘時間設為 10 秒");
+  };
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (screen !== "game" || event.repeat || showRules || confirmation) return;
+      if (screen !== "game" || event.repeat || showDataTools || confirmation) return;
       const key = event.key.toLowerCase();
       if (key === "p") {
         event.preventDefault();
@@ -1484,7 +1523,7 @@ export default function Home() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showRules, confirmation, pauseReason, phase, screen, activateA, activateD, activateS, activateW, addDeveloperTime, pauseGame, resumeGame]);
+  }, [showDataTools, confirmation, pauseReason, phase, screen, activateA, activateD, activateS, activateW, addDeveloperTime, pauseGame, resumeGame]);
 
   useEffect(() => {
     if (screen !== "game" || phase !== "over" || rankingRecordedRef.current) return;
@@ -1507,13 +1546,157 @@ export default function Home() {
   }, [difficulty, level, phase, playerName, score, screen, time]);
 
   const timeUrgency = time <= 30 ? "danger" : time <= 60 ? "warning" : "safe";
+  const inGame = screen === "game";
+  const settlementLabel = inGame ? "結算本局" : "結算當前遊戲進度";
   const confirmAction = () => {
     setConfirmation(null);
-    if (confirmation === "newGame") openNewGameSetup();
-    if (confirmation === "settle") endGame("settled");
+    if (!confirmation) return;
+    if (confirmation === "newGame") {
+      openNewGameSetup();
+      return;
+    }
+    if (!inGame) {
+      const progress = readSave();
+      if (JSON.stringify(progress) !== JSON.stringify(confirmation)) {
+        setSavedProgress(progress);
+        setSettlementNotice({ tone: "error", text: "存檔已變更，請重新確認要結算的進度。" });
+        return;
+      }
+    }
+    const entry: Ranking = {
+      ...confirmation,
+      score: confirmation.score + confirmation.time * POINTS_PER_REMAINING_SECOND,
+      finishedAt: new Date().toISOString(),
+    };
+    const nextRankings = sortRankings([entry, ...readRankings()]);
+    if (!writeGameRecord(null, nextRankings)) {
+      setSettlementNotice({ tone: "error", text: "無法儲存排行榜，請再試一次。" });
+      return;
+    }
+    if (inGame) {
+      returnToMenu();
+    } else {
+      setSavedProgress(null);
+      setRankings(nextRankings);
+      setSettlementNotice({ tone: "success", text: `已將 ${entry.score.toLocaleString("zh-TW")} 分登錄排行榜，並清除進度。` });
+    }
   };
-  const confirmationDialog = confirmation && (
-    <GameConfirmation kind={confirmation} onCancel={() => setConfirmation(null)} onConfirm={confirmAction} />
+  const confirmationDialog = confirmation === "newGame" ? (
+    <GameConfirmation message="有進行中的遊戲進度，開始新的遊戲會覆蓋原進度，確定要開始新遊戲嗎？" label="確認，選擇難度" onCancel={() => setConfirmation(null)} onConfirm={confirmAction} />
+  ) : confirmation && (
+    <GameConfirmation message="確認結算？成績將寫入排行榜，遊戲進度將清除。" label={settlementLabel} progress={confirmation} onCancel={() => setConfirmation(null)} onConfirm={confirmAction} />
+  );
+
+  const settingsDialog = showDataTools && !showRules && (
+    <div className="overlay" role="presentation">
+      <div className="data-tools-card" role="dialog" aria-modal="true" aria-labelledby="data-tools-title">
+        <span className="eyebrow">SETTINGS & DATA</span>
+        <h2 id="data-tools-title">設定與資料</h2>
+        <p>音訊由程式即時合成，不載入外部音樂檔；設定會保存在這台瀏覽器。</p>
+        <section className="audio-settings" aria-label="音訊設定">
+          <div><strong>音訊設定</strong><small>可分別開關與調整音量</small></div>
+          <div className="audio-toggle-grid">
+            <button type="button" className={musicEnabled ? "active" : ""} aria-pressed={musicEnabled} onClick={toggleMusic}>
+              <span aria-hidden="true">♫</span><b>背景音樂</b><small>{musicEnabled ? "開啟" : "關閉"}</small>
+            </button>
+            <button type="button" className={soundEnabled ? "active" : ""} aria-pressed={soundEnabled} onClick={toggleSound}>
+              <span aria-hidden="true">◖))</span><b>遊戲音效</b><small>{soundEnabled ? "開啟" : "關閉"}</small>
+            </button>
+          </div>
+          <div className="volume-controls">
+            <label>
+              <span>音樂音量 <output>{musicVolume}%</output></span>
+              <input type="range" min="0" max="100" step="5" value={musicVolume} onChange={(event) => updateMusicVolume(Number(event.target.value))} aria-label="音樂音量" />
+            </label>
+            <label>
+              <span>音效音量 <output>{soundVolume}%</output></span>
+              <input type="range" min="0" max="100" step="5" value={soundVolume} onChange={(event) => updateSoundVolume(Number(event.target.value))} aria-label="音效音量" />
+            </label>
+          </div>
+        </section>
+        <section className="display-settings" aria-label="桌面顯示設定">
+          <div><strong>桌面顯示</strong></div>
+          <div className="display-mode-grid" role="group" aria-label="桌面牌面顯示方式">
+            <button type="button" className={displayMode === "standard" ? "active" : ""} aria-pressed={displayMode === "standard"} onClick={() => updateDisplayMode("standard")}>
+              <b>標準顯示</b><small>牌面較大，捲軸只在牌桌內</small>
+            </button>
+            <button type="button" className={displayMode === "fit" ? "active" : ""} aria-pressed={displayMode === "fit"} onClick={() => updateDisplayMode("fit")}>
+              <b>一頁顯示</b><small>縮小牌面，不需上下捲動</small>
+            </button>
+          </div>
+        </section>
+        <section className="developer-settings" aria-label="開發者模式設定">
+          <div><strong>開發者模式</strong><small>測試鬼臉效果與倒數</small></div>
+          <button type="button" className={developerMode ? "active" : ""} aria-pressed={developerMode} onClick={toggleDeveloperMode}>
+            <span aria-hidden="true">⌘</span>
+            <b>{developerMode ? "已開啟" : "已關閉"}</b>
+            <small>{developerMode ? "鬼臉可自選，秘技區提供倒數測試" : "維持一般隨機遊玩方式"}</small>
+          </button>
+        </section>
+        <div className="settings-actions">
+          <button type="button" className="text-button" onClick={() => setShowRules(true)}>玩法說明</button>
+          <button type="button" className="text-button settle-button" onClick={requestSettlement} disabled={inGame ? time === 0 : !storageReady || !savedProgress}>
+            <strong>{settlementLabel}</strong>
+            <small>{inGame ? `${difficultyConfig.label}・${score.toLocaleString("zh-TW")} 分・過 ${level - 1} 關` : savedProgress
+              ? `${difficultyById(savedProgress.difficulty).label}・${savedProgress.score.toLocaleString("zh-TW")} 分・過 ${savedProgress.clearedLevels} 關`
+              : "此瀏覽器尚無存檔"}</small>
+          </button>
+        </div>
+        {settlementNotice && <p className={`settlement-notice ${settlementNotice.tone}`} role="status">{settlementNotice.text}</p>}
+        {!inGame && <>
+          <section className="record-transfer" aria-label="遊戲紀錄備份">
+            <h3>遊戲紀錄與下載</h3>
+            <p className="record-description">備份檔會同時保存進度與排行榜；匯入時會取代這台瀏覽器的現有紀錄。</p>
+            <div>
+              <button
+                type="button"
+                onClick={exportGameRecord}
+                disabled={!storageReady || (!savedProgress && rankings.length === 0)}
+              >匯出遊戲紀錄</button>
+              <button type="button" onClick={() => importInputRef.current?.click()}>匯入遊戲紀錄</button>
+              <input
+                ref={importInputRef}
+                className="record-file-input"
+                type="file"
+                accept=".json,application/json"
+                aria-label="選擇要匯入的遊戲紀錄"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = "";
+                  void importGameRecord(file);
+                }}
+              />
+            </div>
+            <p className={recordNotice ? recordNotice.tone : ""} aria-live="polite">
+              {recordNotice?.text ?? "可將 JSON 備份檔帶到另一台裝置繼續遊玩。"}
+            </p>
+          </section>
+          <a className="offline-download" href="./downloads/sichuan-ghost-mahjong-offline.zip" download>
+            <span>↓</span><b>下載遊戲檔案</b><small>解壓縮後雙擊 index.html</small>
+          </a>
+        </>}
+        <button type="button" className="data-tools-close" onClick={() => setShowDataTools(false)}>{inGame ? "返回牌局" : "返回主選單"}</button>
+      </div>
+    </div>
+  );
+  const rulesDialog = showRules && (
+    <div className="overlay rules-overlay">
+      <div className="rules-card" role="dialog" aria-modal="true" aria-labelledby="rules-title">
+        <button className="close-button" onClick={() => setShowRules(false)} aria-label="關閉玩法說明">×</button>
+        <span className="eyebrow">HOW TO PLAY</span><h2 id="rules-title">四川省-蔡小白</h2>
+        <div className="rules-grid">
+          <div><b>01</b><p><strong>基本對消</strong>相同牌以不超過兩次轉彎的空路相連，即可消除；盤外也算空路。</p></div>
+          <div><b>02</b><p><strong>遠距斜線</strong>同一條 45° 斜線上的相同牌不受中間牌阻擋，無論多遠都能對消。</p></div>
+          <div><b>03</b><p><strong>限時連戰</strong>消牌至少 +4 秒；距離越遠、斜線穿越的牌越多，時間與分數獎勵越高。過關再隨機加時。</p></div>
+          <div><b>04</b><p><strong>鬼面分邊</strong>只有鬼面輪盤抽中上下或左右時，才會把每一對牌分到兩側。</p></div>
+        </div>
+        <div className="ghost-rules">
+          <div><span className="mini-ghost smile-mini">鬼</span><p><strong>每關兩組鬼臉牌</strong>每次觸發，鬼面輪盤會從笑臉、生氣與各種集中／分邊效果中隨機選一個。</p></div>
+          <div><span className="mini-ghost angry-mini">變</span><p><strong>隨機變局</strong>生氣會補滿牌並補時間；笑臉會補滿牌並排成好消隊形，其餘效果移動現有牌。</p></div>
+        </div>
+        <button className="primary-button" onClick={() => setShowRules(false)}>返回設定與資料</button>
+      </div>
+    </div>
   );
 
   if (screen !== "game") {
@@ -1521,13 +1704,13 @@ export default function Home() {
       <main className="menu-shell">
         <div className="ambient ambient-one" />
         <div className="ambient ambient-two" />
-        <section className={`menu-card ${screen}`} aria-labelledby="menu-title">
-          <div className="menu-brand">
+        <section className={`menu-card ${screen}`} aria-labelledby={screen === "exit" ? "farewell-title" : "menu-title"} inert={showDataTools}>
+          {screen !== "exit" && <div className="menu-brand">
             <span className="menu-seal" role="img" aria-label="一索鸚鵡" />
             <span className="menu-version">版本 v{GAME_VERSION}</span>
             <h1 id="menu-title">四川省-蔡小白</h1>
             <p>遠斜對消 × 鬼牌變局</p>
-          </div>
+          </div>}
 
           {screen === "menu" && (
             <>
@@ -1555,8 +1738,8 @@ export default function Home() {
                     : storageReady ? "此瀏覽器尚無存檔" : "正在讀取…"}</small>
                 </button>
                 <button onClick={() => setScreen("leaderboard")}><b>排行榜</b><small>查看此瀏覽器的最佳牌局</small></button>
-                <button onClick={() => { setShowNewGameSetup(false); setShowDataTools(true); }}><b>設定與資料</b><small>顯示、音訊、紀錄備份與下載</small></button>
-                <button onClick={() => setScreen("exit")}><b>結束遊戲</b><small>離開牌桌</small></button>
+                <button onClick={openDataTools}><b>設定與資料</b><small>玩法、顯示、音訊與遊戲紀錄</small></button>
+                <button onClick={() => setScreen("exit")}><b>結束遊戲</b><small>蔡小白跟你說掰掰</small></button>
               </nav>
               <p className="storage-note">進度只保存在這台裝置的瀏覽器。中途離開時，會回到本關開始前的存檔。</p>
             </>
@@ -1583,9 +1766,10 @@ export default function Home() {
 
           {screen === "exit" && (
             <div className="exit-panel">
-              <span className="result-seal">休</span>
-              <h2>牌局已結束</h2>
-              <p>進度已保留在本關開始前，可直接關閉這個網頁。</p>
+              <div className="pause-dance farewell-dance" role="img" aria-label="蔡小白鸚鵡正在跳舞">
+                <i>♪</i><span /><i>♫</i>
+              </div>
+              <h2 id="farewell-title">蔡小白跟你說掰掰</h2>
               <button className="primary-button" onClick={() => setScreen("menu")}>返回主選單</button>
             </div>
           )}
@@ -1622,86 +1806,8 @@ export default function Home() {
             </div>
           </div>
         )}
-        {screen === "menu" && showDataTools && (
-          <div className="overlay" role="presentation">
-            <div className="data-tools-card" role="dialog" aria-modal="true" aria-labelledby="data-tools-title">
-              <span className="eyebrow">SETTINGS & DATA</span>
-              <h2 id="data-tools-title">設定與資料</h2>
-              <p>音訊由程式即時合成，不載入外部音樂檔；設定會保存在這台瀏覽器。</p>
-              <section className="audio-settings" aria-label="音訊設定">
-                <div><strong>音訊設定</strong><small>可分別開關與調整音量</small></div>
-                <div className="audio-toggle-grid">
-                  <button type="button" className={musicEnabled ? "active" : ""} aria-pressed={musicEnabled} onClick={toggleMusic}>
-                    <span aria-hidden="true">♫</span><b>背景音樂</b><small>{musicEnabled ? "開啟" : "關閉"}</small>
-                  </button>
-                  <button type="button" className={soundEnabled ? "active" : ""} aria-pressed={soundEnabled} onClick={toggleSound}>
-                    <span aria-hidden="true">◖))</span><b>遊戲音效</b><small>{soundEnabled ? "開啟" : "關閉"}</small>
-                  </button>
-                </div>
-                <div className="volume-controls">
-                  <label>
-                    <span>音樂音量 <output>{musicVolume}%</output></span>
-                    <input type="range" min="0" max="100" step="5" value={musicVolume} onChange={(event) => updateMusicVolume(Number(event.target.value))} aria-label="音樂音量" />
-                  </label>
-                  <label>
-                    <span>音效音量 <output>{soundVolume}%</output></span>
-                    <input type="range" min="0" max="100" step="5" value={soundVolume} onChange={(event) => updateSoundVolume(Number(event.target.value))} aria-label="音效音量" />
-                  </label>
-                </div>
-              </section>
-              <section className="display-settings" aria-label="桌面顯示設定">
-                <div><strong>桌面顯示</strong><small>手機版維持目前顯示方式</small></div>
-                <div className="display-mode-grid" role="group" aria-label="桌面牌面顯示方式">
-                  <button type="button" className={displayMode === "standard" ? "active" : ""} aria-pressed={displayMode === "standard"} onClick={() => updateDisplayMode("standard")}>
-                    <b>標準顯示</b><small>牌面較大，捲軸只在牌桌內</small>
-                  </button>
-                  <button type="button" className={displayMode === "fit" ? "active" : ""} aria-pressed={displayMode === "fit"} onClick={() => updateDisplayMode("fit")}>
-                    <b>一頁顯示</b><small>縮小牌面，不需上下捲動</small>
-                  </button>
-                </div>
-              </section>
-              <section className="developer-settings" aria-label="開發者模式設定">
-                <div><strong>開發者模式</strong><small>測試鬼臉效果與加時功能</small></div>
-                <button type="button" className={developerMode ? "active" : ""} aria-pressed={developerMode} onClick={toggleDeveloperMode}>
-                  <span aria-hidden="true">⌘</span>
-                  <b>{developerMode ? "已開啟" : "已關閉"}</b>
-                  <small>{developerMode ? "鬼臉可自選，秘技區顯示 +10 秒" : "維持一般隨機遊玩方式"}</small>
-                </button>
-              </section>
-              <section className="record-transfer" aria-label="遊戲紀錄備份">
-                <h3>遊戲紀錄與下載</h3>
-                <p className="record-description">備份檔會同時保存進度與排行榜；匯入時會取代這台瀏覽器的現有紀錄。</p>
-                <div>
-                  <button
-                    type="button"
-                    onClick={exportGameRecord}
-                    disabled={!storageReady || (!savedProgress && rankings.length === 0)}
-                  >匯出遊戲紀錄</button>
-                  <button type="button" onClick={() => importInputRef.current?.click()}>匯入遊戲紀錄</button>
-                  <input
-                    ref={importInputRef}
-                    className="record-file-input"
-                    type="file"
-                    accept=".json,application/json"
-                    aria-label="選擇要匯入的遊戲紀錄"
-                    onChange={(event) => {
-                      const file = event.currentTarget.files?.[0];
-                      event.currentTarget.value = "";
-                      void importGameRecord(file);
-                    }}
-                  />
-                </div>
-                <p className={recordNotice ? recordNotice.tone : ""} aria-live="polite">
-                  {recordNotice?.text ?? "可將 JSON 備份檔帶到另一台裝置繼續遊玩。"}
-                </p>
-              </section>
-              <a className="offline-download" href="./downloads/sichuan-ghost-mahjong-offline.zip" download>
-                <span>↓</span><b>下載遊戲檔案</b><small>解壓縮後雙擊 index.html</small>
-              </a>
-              <button type="button" className="data-tools-close" onClick={() => setShowDataTools(false)}>返回主選單</button>
-            </div>
-          </div>
-        )}
+        {settingsDialog}
+        {rulesDialog}
         {confirmationDialog}
         <footer className="menu-footer">牌面、鬼面與程式合成音訊皆為本站原創・不使用商業遊戲素材</footer>
       </main>
@@ -1712,15 +1818,14 @@ export default function Home() {
     <main className={`game-shell display-${displayMode}`}>
       <div className="ambient ambient-one" />
       <div className="ambient ambient-two" />
-      <header className="topbar" inert={phase === "paused" || showRules}>
+      <header className="topbar" inert={phase === "paused" || showDataTools}>
         <div className="brand">
           <span className="brand-seal">川</span>
           <div><h1>四川省-蔡小白</h1><p>遠斜對消 × 鬼牌變局</p></div>
         </div>
         <div className="header-actions">
-          <button className="text-button" onClick={() => setShowRules(true)} disabled={inputLocked}>玩法說明</button>
           <button className="text-button pause-button" onClick={phase === "paused" ? resumeGame : pauseGame} disabled={phase !== "playing" && phase !== "paused"}>{phase === "paused" ? "繼續" : "暫停"}</button>
-          <button className="text-button settle-button" disabled={time === 0 || phase === "over"} onClick={() => setConfirmation("settle")}>結算本局</button>
+          <button className="text-button" disabled={inputLocked} onClick={openDataTools}>設定與資料</button>
           <button className="text-button" disabled={time === 0 || phase === "over"} onClick={returnToMenu}>主選單</button>
         </div>
       </header>
@@ -1735,7 +1840,7 @@ export default function Home() {
         <div className="hud-block hud-score"><span>得分</span><strong className="score-value" key={score}>{score.toLocaleString("zh-TW")}</strong><em>剩 {remaining / 2} 組</em></div>
       </section>
 
-      <div className="play-layout" inert={phase === "paused" || showRules}>
+      <div className="play-layout" inert={phase === "paused" || showDataTools}>
         <section className="table-wrap">
           <div className="progress-track" aria-label={`本關完成 ${Math.round(progress)}%`}><span style={{ width: `${progress}%` }} /></div>
           <div className="table-label"><span>同一條 45° 斜線即可遠距對消</span></div>
@@ -1800,6 +1905,7 @@ export default function Home() {
           <button onClick={activateS} disabled={inputLocked}><kbd>S</kbd><span><strong>移位大法</strong><small>重排所有麻將</small></span><em>−70秒</em></button>
           <button onClick={activateD} disabled={inputLocked}><kbd>D</kbd><span><strong>乾坤挪移</strong><small>暗換部分位置</small></span><em>−50秒</em></button>
           {developerMode && <button className="developer-cheat" onClick={addDeveloperTime} disabled={phase === "over" || phase === "paused" || time === 0}><kbd>Ins</kbd><span><strong>開發者加時</strong><small>增加測試時間</small></span><em>＋10秒</em></button>}
+          {developerMode && <button className="developer-cheat" onClick={setTestCountdown} disabled={inputLocked}><em aria-hidden="true">測試</em><span><strong>只剩 10 秒</strong><small>測試時間耗盡</small></span></button>}
           <div className="cheat-note">秘技消牌不會增加時間</div>
         </aside>
       </div>
@@ -1860,25 +1966,8 @@ export default function Home() {
 
       {confirmationDialog}
 
-      {showRules && (
-        <div className="overlay rules-overlay">
-          <div className="rules-card" role="dialog" aria-modal="true" aria-labelledby="rules-title">
-            <button className="close-button" onClick={() => setShowRules(false)} aria-label="關閉玩法說明">×</button>
-            <span className="eyebrow">HOW TO PLAY</span><h2 id="rules-title">四川省-蔡小白</h2>
-            <div className="rules-grid">
-              <div><b>01</b><p><strong>基本對消</strong>相同牌以不超過兩次轉彎的空路相連，即可消除；盤外也算空路。</p></div>
-              <div><b>02</b><p><strong>遠距斜線</strong>同一條 45° 斜線上的相同牌不受中間牌阻擋，無論多遠都能對消。</p></div>
-              <div><b>03</b><p><strong>限時連戰</strong>消牌至少 +4 秒；距離越遠、斜線穿越的牌越多，時間與分數獎勵越高。過關再隨機加時。</p></div>
-              <div><b>04</b><p><strong>鬼面分邊</strong>只有鬼面輪盤抽中上下或左右時，才會把每一對牌分到兩側。</p></div>
-            </div>
-            <div className="ghost-rules">
-              <div><span className="mini-ghost smile-mini">鬼</span><p><strong>每關兩組鬼臉牌</strong>每次觸發，鬼面輪盤會從笑臉、生氣與各種集中／分邊效果中隨機選一個。</p></div>
-              <div><span className="mini-ghost angry-mini">變</span><p><strong>隨機變局</strong>生氣會補滿牌並補時間；笑臉會補滿牌並排成好消隊形，其餘效果移動現有牌。</p></div>
-            </div>
-            <button className="primary-button" onClick={() => setShowRules(false)}>知道了，繼續牌局</button>
-          </div>
-        </div>
-      )}
+      {settingsDialog}
+      {rulesDialog}
     </main>
   );
 }
