@@ -3,7 +3,7 @@
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const START_TIME = 240;
-const GAME_VERSION = "1.5.1";
+const GAME_VERSION = "1.5.2";
 const BOARD_MARGIN = 1;
 const GHOST_GAP = 1;
 
@@ -81,11 +81,10 @@ type Tile = {
   group: TileGroup;
 };
 type Phase = "playing" | "paused" | "ghost" | "levelup" | "over";
-type Confirmation = "newGame" | "menu" | "settle";
+type Confirmation = "newGame" | "settle";
 
 const CONFIRMATIONS = {
   newGame: { message: "有進行中的遊戲進度，開始新的遊戲會覆蓋原進度，確定要開始新遊戲嗎？", label: "確認，選擇難度" },
-  menu: { message: "進行中的關卡會回到關卡開始前，是否回到主選單？", label: "回到主選單" },
   settle: { message: "結算後會保存本局分數並清除遊戲進度，確定要結算本局嗎？", label: "結算本局" },
 };
 type Screen = "menu" | "game" | "leaderboard" | "exit";
@@ -133,6 +132,7 @@ type DisplayMode = "standard" | "fit";
 type SoundEffectName = "click" | "select" | "reject" | "match" | "bonus" | "cheat" | "tick" | "ghost" | "reveal" | "level" | "gameover";
 
 const SAVE_KEY = "sichuan-ghost-save-v1";
+const PLAYER_NAME_KEY = "sichuan-ghost-player-name-v1";
 const RANKING_KEY = "sichuan-ghost-ranking-v1";
 const RECORD_FORMAT = "sichuan-ghost-mahjong-record";
 const AUDIO_SETTINGS_KEY = "sichuan-ghost-audio-v1";
@@ -257,6 +257,15 @@ function readDisplayMode(): DisplayMode {
 
 function writeDisplayMode(mode: DisplayMode) {
   try { window.localStorage.setItem(DISPLAY_SETTINGS_KEY, mode); } catch { /* 顯示設定無法儲存時仍套用本次選擇 */ }
+}
+
+function readPlayerName(): string | null {
+  try { return window.localStorage.getItem(PLAYER_NAME_KEY)?.slice(0, 12) ?? null; }
+  catch { return null; }
+}
+
+function writePlayerName(name: string) {
+  try { window.localStorage.setItem(PLAYER_NAME_KEY, name); } catch { /* 儲存停用時仍可輸入名稱 */ }
 }
 
 const numerals = ["一", "二", "三", "四", "五", "六", "七", "八", "九"];
@@ -821,6 +830,7 @@ function GameConfirmation({ kind, onCancel, onConfirm }: { kind: Confirmation; o
 export default function Home() {
   const [screen, setScreen] = useState<Screen>("menu");
   const [playerName, setPlayerName] = useState("玩家");
+  const [menuPlayerName, setMenuPlayerName] = useState("玩家");
   const [savedProgress, setSavedProgress] = useState<SaveData | null>(null);
   const [rankings, setRankings] = useState<Ranking[]>([]);
   const [storageReady, setStorageReady] = useState(false);
@@ -891,7 +901,7 @@ export default function Home() {
       : { row: point.row + boardOffset.row, col: point.col + boardOffset.col });
   }, [boardOffset, compactBoard, matchEffect]);
   const progress = ((rows * cols - remaining) / (rows * cols)) * 100;
-  const inputLocked = phase !== "playing" || time === 0 || confirmation !== null || matchEffect !== null || clearingIndexes.length > 0;
+  const inputLocked = phase !== "playing" || time === 0 || showRules || confirmation !== null || matchEffect !== null || clearingIndexes.length > 0;
   const awardPoints = useCallback((base: number) => Math.round(base * multiplier), [multiplier]);
 
   useEffect(() => {
@@ -967,7 +977,7 @@ export default function Home() {
       soundVolumeLevel = audioSettings.soundVolume;
       if (!audioSettings.music) stopBackgroundMusic();
       else if (sharedAudioContext) startBackgroundMusic();
-      if (save?.playerName) setPlayerName(save.playerName);
+      setMenuPlayerName(readPlayerName() ?? save?.playerName ?? "玩家");
       if (save?.difficulty) setDifficulty(save.difficulty);
       setStorageReady(true);
     }, 0);
@@ -1031,7 +1041,7 @@ export default function Home() {
   }, []);
 
   const startNewGame = useCallback(() => {
-    const name = playerName.trim().slice(0, 12) || "玩家";
+    const name = (screen === "menu" ? menuPlayerName : playerName).trim().slice(0, 12) || "玩家";
     ghostTokenRef.current += 1;
     usedGhostEffectsRef.current = new Set();
     animationTokenRef.current += 1;
@@ -1051,7 +1061,7 @@ export default function Home() {
     setShowNewGameSetup(false);
     createCheckpoint({ playerName: name, difficulty, level: 1, clearedLevels: 0, time: START_TIME, score: 0 });
     setScreen("game");
-  }, [createCheckpoint, difficulty, playerName]);
+  }, [createCheckpoint, difficulty, menuPlayerName, playerName, screen]);
 
   const loadGame = useCallback(() => {
     const save = readSave();
@@ -1141,7 +1151,7 @@ export default function Home() {
       setSavedProgress(progress);
       setRankings(importedRankings);
       if (progress) {
-        setPlayerName(progress.playerName);
+        setMenuPlayerName(readPlayerName() ?? progress.playerName);
         setDifficulty(progress.difficulty);
       }
       setRecordNotice({
@@ -1185,12 +1195,12 @@ export default function Home() {
   }, [pauseReason, phase, screen]);
 
   useEffect(() => {
-    if (screen !== "game" || phase !== "playing" || confirmation) return;
+    if (screen !== "game" || phase !== "playing" || confirmation || showRules) return;
     const timer = window.setInterval(() => {
       setTime((current) => Math.max(0, current - 1));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [confirmation, phase, screen]);
+  }, [confirmation, phase, screen, showRules]);
 
   useEffect(() => {
     if (screen !== "game" || phase === "over" || time !== 0) return;
@@ -1500,7 +1510,6 @@ export default function Home() {
   const confirmAction = () => {
     setConfirmation(null);
     if (confirmation === "newGame") openNewGameSetup();
-    if (confirmation === "menu") returnToMenu();
     if (confirmation === "settle") endGame("settled");
   };
   const confirmationDialog = confirmation && (
@@ -1525,9 +1534,14 @@ export default function Home() {
               <label className="player-name">
                 <span>玩家名稱</span>
                 <input
-                  value={playerName}
-                  onChange={(event) => setPlayerName(event.target.value)}
+                  value={menuPlayerName}
+                  onChange={(event) => {
+                    const name = event.currentTarget.value;
+                    setMenuPlayerName(name);
+                    writePlayerName(name);
+                  }}
                   maxLength={12}
+                  disabled={!storageReady}
                   autoComplete="nickname"
                   aria-label="玩家名稱"
                 />
@@ -1698,16 +1712,16 @@ export default function Home() {
     <main className={`game-shell display-${displayMode}`}>
       <div className="ambient ambient-one" />
       <div className="ambient ambient-two" />
-      <header className="topbar" inert={phase === "paused"}>
+      <header className="topbar" inert={phase === "paused" || showRules}>
         <div className="brand">
           <span className="brand-seal">川</span>
           <div><h1>四川省-蔡小白</h1><p>遠斜對消 × 鬼牌變局</p></div>
         </div>
         <div className="header-actions">
-          <button className="text-button" onClick={() => setShowRules(true)}>玩法說明</button>
+          <button className="text-button" onClick={() => setShowRules(true)} disabled={inputLocked}>玩法說明</button>
           <button className="text-button pause-button" onClick={phase === "paused" ? resumeGame : pauseGame} disabled={phase !== "playing" && phase !== "paused"}>{phase === "paused" ? "繼續" : "暫停"}</button>
           <button className="text-button settle-button" disabled={time === 0 || phase === "over"} onClick={() => setConfirmation("settle")}>結算本局</button>
-          <button className="text-button" disabled={time === 0 || phase === "over"} onClick={() => setConfirmation("menu")}>主選單</button>
+          <button className="text-button" disabled={time === 0 || phase === "over"} onClick={returnToMenu}>主選單</button>
         </div>
       </header>
 
@@ -1721,7 +1735,7 @@ export default function Home() {
         <div className="hud-block hud-score"><span>得分</span><strong className="score-value" key={score}>{score.toLocaleString("zh-TW")}</strong><em>剩 {remaining / 2} 組</em></div>
       </section>
 
-      <div className="play-layout" inert={phase === "paused"}>
+      <div className="play-layout" inert={phase === "paused" || showRules}>
         <section className="table-wrap">
           <div className="progress-track" aria-label={`本關完成 ${Math.round(progress)}%`}><span style={{ width: `${progress}%` }} /></div>
           <div className="table-label"><span>同一條 45° 斜線即可遠距對消</span></div>

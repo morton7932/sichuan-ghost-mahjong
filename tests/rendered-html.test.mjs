@@ -139,7 +139,7 @@ test("pauses the countdown behind a dancing cockatoo cover", async () => {
   ]);
 
   assert.match(source, /type Phase = "playing" \| "paused"/);
-  assert.match(source, /phase !== "playing" \|\| confirmation\) return;\s*const timer = window\.setInterval/);
+  assert.match(source, /phase !== "playing" \|\| confirmation \|\| showRules\) return;\s*const timer = window\.setInterval/);
   assert.match(source, /const pauseGame/);
   assert.match(source, /const resumeGame/);
   assert.match(source, /phase === "paused" &&/);
@@ -348,7 +348,7 @@ test("offers scored board-size difficulties and lightweight match effects", asyn
   assert.match(source, /difficulty: DifficultyId/);
   assert.match(source, /className="match-path-core"/);
   assert.match(source, /const path = findMatchPath\(board, selected, index, boardRows, boardCols\)/);
-  assert.match(source, /const GAME_VERSION = "1\.5\.1"/);
+  assert.match(source, /const GAME_VERSION = "1\.5\.2"/);
   assert.match(source, /className="menu-version">版本 v\{GAME_VERSION\}/);
   assert.match(source, /className="menu-seal" role="img" aria-label="一索鸚鵡"/);
   assert.match(css, /\.tile\.selected::after/);
