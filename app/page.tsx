@@ -3,7 +3,7 @@
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const START_TIME = 240;
-const GAME_VERSION = "1.6.0";
+const GAME_VERSION = "1.6.1";
 const POINTS_PER_REMAINING_SECOND = 5;
 const BOARD_MARGIN = 1;
 const GHOST_GAP = 1;
@@ -1207,8 +1207,6 @@ export default function Home() {
     setShowRules(false);
     setShowDataTools(false);
     setMessage("時辰已到，再來一局吧");
-    try { window.localStorage.removeItem(SAVE_KEY); } catch { /* 儲存停用時仍可正常結算 */ }
-    setSavedProgress(null);
     setPhase("over");
     if (soundEnabledRef.current) playSoundEffect("gameover");
   }, [phase, screen]);

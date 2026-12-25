@@ -348,13 +348,22 @@ test("offers scored board-size difficulties and lightweight match effects", asyn
   assert.match(source, /difficulty: DifficultyId/);
   assert.match(source, /className="match-path-core"/);
   assert.match(source, /const path = findMatchPath\(board, selected, index, boardRows, boardCols\)/);
-  assert.match(source, /const GAME_VERSION = "1\.6\.0"/);
+  assert.match(source, /const GAME_VERSION = "1\.6\.1"/);
   assert.match(source, /className="menu-version">版本 v\{GAME_VERSION\}/);
   assert.match(source, /className="menu-seal" role="img" aria-label="一索鸚鵡"/);
   assert.match(css, /\.tile\.selected::after/);
   assert.match(css, /@keyframes tile-match/);
   assert.match(css, /@keyframes path-draw/);
   assert.match(css, /prefers-reduced-motion/);
+});
+
+test("preserves the level checkpoint on timeout and clears it on confirmed settlement", async () => {
+  const source = await readFile(pageUrl, "utf8");
+  const timeout = source.slice(source.indexOf("const endGame ="), source.indexOf("const pauseGame ="));
+  assert.match(timeout, /setPhase\("over"\)/);
+  assert.doesNotMatch(timeout, /removeItem\(SAVE_KEY\)|setSavedProgress\(null\)|writeGameRecord\(null/);
+  assert.match(source, /const returnToMenu =[\s\S]*?setSavedProgress\(readSave\(\)\)/);
+  assert.match(source, /const confirmAction =[\s\S]*?writeGameRecord\(null, nextRankings\)/);
 });
 
 test("backs up progress and rankings and previews settlement with remaining time", async () => {
