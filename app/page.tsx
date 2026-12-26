@@ -3,7 +3,9 @@
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const START_TIME = 240;
-const GAME_VERSION = "1.6.1";
+const GAME_VERSION = "1.7.0";
+const MOVE_COST = { "移位大法": 70, "乾坤挪移": 50 };
+type PauseReason = "manual" | "shuffle" | "retry" | keyof typeof MOVE_COST;
 const POINTS_PER_REMAINING_SECOND = 5;
 const BOARD_MARGIN = 1;
 const GHOST_GAP = 1;
@@ -105,6 +107,7 @@ type MatchReward = {
   bonusPoints: number;
 };
 type SaveData = {
+  retryPending?: boolean;
   version: 2;
   playerName: string;
   difficulty: DifficultyId;
@@ -726,6 +729,7 @@ function normalizeSave(data: unknown): SaveData | null {
     time: Math.floor(candidate.time),
     score: Math.floor(candidate.score),
     savedAt: typeof candidate.savedAt === "string" ? candidate.savedAt : new Date(0).toISOString(),
+    ...(candidate.retryPending === true && { retryPending: true }),
   };
 }
 
@@ -865,7 +869,13 @@ export default function Home() {
   const [timeGainPulse, setTimeGainPulse] = useState(0);
   const [lastTimeGain, setLastTimeGain] = useState(4);
   const [phase, setPhase] = useState<Phase>("playing");
-  const [pauseReason, setPauseReason] = useState<"manual" | "shuffle">("manual");
+  const [pauseReason, setPauseReason] = useState<PauseReason>("manual");
+  const [countdown, setCountdown] = useState(5);
+  const timedPause = useCallback((reason: Exclude<PauseReason, "manual">) => {
+    setPauseReason(reason);
+    setCountdown(5);
+    setPhase("paused");
+  }, []);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [message, setMessage] = useState("牌局開始：找出第一對牌吧");
   const [showRules, setShowRules] = useState(false);
@@ -1091,16 +1101,24 @@ export default function Home() {
     setLevel(save.level);
     setTime(Math.max(1, Math.floor(save.time)));
     setScore(Math.max(0, Math.floor(save.score)));
-    setBoard(buildBoard(save.level, save.difficulty));
+    const loadedBoard = buildBoard(save.level, save.difficulty);
+    setBoard(loadedBoard);
     setSelected(null);
     setRejectedIndex(null);
     setMatchEffect(null);
     setClearingIndexes([]);
     setGhostDraw(null);
-    setPhase("playing");
+    if (save.retryPending) {
+      const checkpoint = { ...save };
+      delete checkpoint.retryPending;
+      if (writeSave(checkpoint)) setSavedProgress(checkpoint);
+      timedPause("retry");
+    } else {
+      setPhase("playing");
+    }
     setMessage(`已讀取進度：從第 ${save.level} 關開局重新開始`);
     setScreen("game");
-  }, []);
+  }, [timedPause]);
 
   const returnToMenu = useCallback(() => {
     ghostTokenRef.current += 1;
@@ -1207,6 +1225,11 @@ export default function Home() {
     setShowRules(false);
     setShowDataTools(false);
     setMessage("時辰已到，再來一局吧");
+    const checkpoint = readSave();
+    if (checkpoint) {
+      const retry = { ...checkpoint, retryPending: true };
+      if (writeSave(retry)) setSavedProgress(retry);
+    }
     setPhase("over");
     if (soundEnabledRef.current) playSoundEffect("gameover");
   }, [phase, screen]);
@@ -1220,9 +1243,23 @@ export default function Home() {
   }, [inputLocked, screen]);
 
   const resumeGame = useCallback(() => {
-    if (screen !== "game" || phase !== "paused") return;
+    if (screen !== "game" || phase !== "paused" || pauseReason !== "manual") return;
     setPhase("playing");
-    setMessage(pauseReason === "shuffle" ? "移位大法：已免費重新洗牌" : "牌局繼續：倒數時間重新開始");
+    setMessage("牌局繼續：倒數時間重新開始");
+  }, [pauseReason, phase, screen]);
+
+  useEffect(() => {
+    if (screen !== "game" || phase !== "paused" || pauseReason === "manual") return;
+    const deadline = Date.now() + 5000;
+    const tick = window.setInterval(() => {
+      const seconds = Math.ceil((deadline - Date.now()) / 1000);
+      if (seconds > 0) setCountdown(seconds);
+      else {
+        window.clearInterval(tick);
+        setPhase("playing");
+      }
+    }, 1000);
+    return () => window.clearInterval(tick);
   }, [pauseReason, phase, screen]);
 
   useEffect(() => {
@@ -1286,12 +1323,12 @@ export default function Home() {
     const rescue = window.setTimeout(() => {
       setBoard(shuffleWithMove(board, boardRows, boardCols));
       setSelected(null);
-      setPauseReason("shuffle");
-      setPhase("paused");
+      setMessage("移位大法：已免費重新洗牌");
+      timedPause("shuffle");
       if (soundEnabledRef.current) playSoundEffect("cheat");
     }, 450);
     return () => window.clearTimeout(rescue);
-  }, [board, boardCols, boardRows, inputLocked, remaining, screen]);
+  }, [board, boardCols, boardRows, inputLocked, remaining, screen, timedPause]);
 
   const revealGhostEffect = useCallback(async (selectedEffectIndex: number, sourceBoard: (Tile | null)[], token: number) => {
     setGhostDraw({ sourceBoard, selectedIndex: selectedEffectIndex, activeIndex: selectedEffectIndex, stage: "result" });
@@ -1457,14 +1494,20 @@ export default function Home() {
     }, 350);
   }, [awardPoints, board, charge, inputLocked, selected, triggerGhostEffect]);
 
+  const finishMove = useCallback((name: keyof typeof MOVE_COST, next: (Tile | null)[]) => {
+    const cost = Math.min(time, MOVE_COST[name]);
+    charge(cost);
+    setBoard(next);
+    setSelected(null);
+    setMessage(`${name}：扣除 ${cost} 秒`);
+    if (time > cost) timedPause(name);
+    if (soundEnabledRef.current) playSoundEffect("cheat");
+  }, [charge, time, timedPause]);
+
   const activateS = useCallback(() => {
     if (inputLocked) return;
-    charge(70);
-    setBoard(shuffleWithMove(board, boardRows, boardCols));
-    setSelected(null);
-    setMessage("移位大法：所有麻將已重新落位");
-    if (soundEnabledRef.current) playSoundEffect("cheat");
-  }, [board, boardCols, boardRows, charge, inputLocked]);
+    finishMove("移位大法", shuffleWithMove(board, boardRows, boardCols));
+  }, [board, boardCols, boardRows, finishMove, inputLocked]);
 
   const activateD = useCallback(() => {
     if (inputLocked) return;
@@ -1475,12 +1518,8 @@ export default function Home() {
     const values = shuffled(targets.map((i) => board[i]!));
     const next = [...board];
     targets.forEach((position, i) => { next[position] = values[i]; });
-    charge(50);
-    setBoard(next);
-    setSelected(null);
-    setMessage(`乾坤挪移：暗中調換了 ${count} 張牌`);
-    if (soundEnabledRef.current) playSoundEffect("cheat");
-  }, [board, charge, inputLocked]);
+    finishMove("乾坤挪移", next);
+  }, [board, finishMove, inputLocked]);
 
   const addDeveloperTime = useCallback(() => {
     if (screen !== "game" || phase === "over" || phase === "paused" || time === 0) return;
@@ -1550,7 +1589,8 @@ export default function Home() {
     setConfirmation(null);
     if (!confirmation) return;
     if (confirmation === "newGame") {
-      openNewGameSetup();
+      if (inGame) startNewGame();
+      else openNewGameSetup();
       return;
     }
     if (!inGame) {
@@ -1580,7 +1620,7 @@ export default function Home() {
     }
   };
   const confirmationDialog = confirmation === "newGame" ? (
-    <GameConfirmation message="有進行中的遊戲進度，開始新的遊戲會覆蓋原進度，確定要開始新遊戲嗎？" label="確認，選擇難度" onCancel={() => setConfirmation(null)} onConfirm={confirmAction} />
+    <GameConfirmation message="有進行中的遊戲進度，開始新的遊戲會覆蓋原進度，確定要開始新遊戲嗎？" label={inGame ? "確認，開始新遊戲" : "確認，選擇難度"} onCancel={() => setConfirmation(null)} onConfirm={confirmAction} />
   ) : confirmation && (
     <GameConfirmation message="確認結算？成績將寫入排行榜，遊戲進度將清除。" label={settlementLabel} progress={confirmation} onCancel={() => setConfirmation(null)} onConfirm={confirmAction} />
   );
@@ -1816,7 +1856,7 @@ export default function Home() {
     <main className={`game-shell display-${displayMode}`}>
       <div className="ambient ambient-one" />
       <div className="ambient ambient-two" />
-      <header className="topbar" inert={phase === "paused" || showDataTools}>
+      <header className="topbar" inert={phase === "paused" || phase === "over" || showDataTools}>
         <div className="brand">
           <span className="brand-seal">川</span>
           <div><h1>四川省-蔡小白</h1><p>遠斜對消 × 鬼牌變局</p></div>
@@ -1838,7 +1878,7 @@ export default function Home() {
         <div className="hud-block hud-score"><span>得分</span><strong className="score-value" key={score}>{score.toLocaleString("zh-TW")}</strong><em>剩 {remaining / 2} 組</em></div>
       </section>
 
-      <div className="play-layout" inert={phase === "paused" || showDataTools}>
+      <div className="play-layout" inert={phase === "paused" || phase === "over" || showDataTools}>
         <section className="table-wrap">
           <div className="progress-track" aria-label={`本關完成 ${Math.round(progress)}%`}><span style={{ width: `${progress}%` }} /></div>
           <div className="table-label"><span>同一條 45° 斜線即可遠距對消</span></div>
@@ -1950,17 +1990,43 @@ export default function Home() {
               <i>♪</i><span /><i>♫</i>
             </div>
             <p>倒數時間已停止</p>
-            <h2 id="pause-title">{pauseReason === "shuffle" ? "移位大法" : "牌局暫停"}</h2>
-            <small>{pauseReason === "shuffle" ? "盤面無解，已免費重新洗牌。剩餘時間不變。" : "蔡小白先跳一小段，準備好再回牌桌"}</small>
-            <button type="button" onClick={resumeGame}>繼續遊戲</button>
-            {pauseReason === "manual" && <em>也可以按 P 繼續</em>}
+            {pauseReason === "manual" ? (
+              <>
+                <h2 id="pause-title">牌局暫停</h2>
+                <small>蔡小白先跳一小段，準備好再回牌桌</small>
+                <button type="button" onClick={resumeGame}>繼續遊戲</button>
+                <em>也可以按 P 繼續</em>
+              </>
+            ) : (
+              <>
+                <h2 id="pause-title">{pauseReason === "retry" ? "蔡小白" : pauseReason === "shuffle" ? "移位大法" : pauseReason}</h2>
+                <div className="pause-notice">
+                  {pauseReason === "retry" ? "阿~阿~阿~又要無限續關~阿~阿~阿~"
+                    : pauseReason === "shuffle" ? "盤面無解，已免費重新洗牌。"
+                    : `已重新排列，扣除 ${MOVE_COST[pauseReason]} 秒。`}
+                </div>
+                <div className="pause-countdown"><strong>{countdown}</strong> 秒後自動繼續</div>
+              </>
+            )}
           </div>
         </div>
       )}
 
       {phase === "levelup" && <div className="overlay" role="status"><div className="result-card level-card"><span className="result-seal">過</span><p>第 {level} 關清盤</p><h2>獎勵 +{levelBonus} 秒</h2><small>剩餘時間將完整帶往下一關，準備好再繼續</small><button onClick={enterNextLevel}>進入第 {level + 1} 關</button></div></div>}
 
-      {phase === "over" && <div className="overlay"><div className="result-card"><span className="result-seal">終</span><p>牌局結束</p><h2>{score.toLocaleString("zh-TW")} 分</h2><small>{difficultyConfig.label} {rows}×{cols}・抵達第 {level} 關，成績已存入本機排行榜</small><button onClick={startNewGame}>再開一局</button><button className="secondary-result-button" onClick={returnToMenu}>回主選單</button></div></div>}
+      {phase === "over" && (
+        <div className="overlay">
+          <div className="result-card" role="dialog" aria-modal="true" aria-label="牌局結束">
+            <span className="result-seal">終</span>
+            <p>牌局結束</p>
+            <h2>{score.toLocaleString("zh-TW")} 分</h2>
+            <small>{difficultyConfig.label} {rows}×{cols}・抵達第 {level} 關，成績已存入本機排行榜</small>
+            <button onClick={() => setConfirmation("newGame")}>開新遊戲</button>
+            <button className="secondary-result-button" disabled={!savedProgress} onClick={loadGame}>讀取進度</button>
+            <button className="secondary-result-button" onClick={returnToMenu}>回主選單</button>
+          </div>
+        </div>
+      )}
 
       {confirmationDialog}
 

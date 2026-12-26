@@ -348,13 +348,39 @@ test("offers scored board-size difficulties and lightweight match effects", asyn
   assert.match(source, /difficulty: DifficultyId/);
   assert.match(source, /className="match-path-core"/);
   assert.match(source, /const path = findMatchPath\(board, selected, index, boardRows, boardCols\)/);
-  assert.match(source, /const GAME_VERSION = "1\.6\.1"/);
+  assert.match(source, /const GAME_VERSION = "1\.7\.0"/);
   assert.match(source, /className="menu-version">版本 v\{GAME_VERSION\}/);
   assert.match(source, /className="menu-seal" role="img" aria-label="一索鸚鵡"/);
   assert.match(css, /\.tile\.selected::after/);
   assert.match(css, /@keyframes tile-match/);
   assert.match(css, /@keyframes path-draw/);
   assert.match(css, /prefers-reduced-motion/);
+});
+
+test("round-trips the retry flag on the original checkpoint and consumes it on load", async () => {
+  const source = await readFile(pageUrl, "utf8");
+  const code = ts.transpileModule(
+    source.slice(source.indexOf("function normalizeSave"), source.indexOf("function normalizeRanking")) +
+    source.slice(source.indexOf("function readSave"), source.indexOf("function readRankings")) +
+    source.slice(source.indexOf("function writeSave"), source.indexOf("function writeGameRecord")),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const storage = new Map();
+  const localStorage = { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) };
+  const { readSave, writeSave } = Function("window", "SAVE_KEY", "isDifficultyId",
+    code + "\nreturn { readSave, writeSave };")({ localStorage }, "save", (id) => id === "casual");
+  const checkpoint = {
+    version: 2, playerName: "小白", difficulty: "casual", level: 3, clearedLevels: 2,
+    time: 90, score: 500, savedAt: "2026-12-18T00:00:00Z",
+  };
+  writeSave(checkpoint);
+  assert.deepEqual(readSave(), checkpoint);
+  writeSave({ ...readSave(), retryPending: true });
+  const retry = readSave();
+  assert.equal(retry.retryPending, true);
+  delete retry.retryPending;
+  writeSave(retry);
+  assert.deepEqual(readSave(), checkpoint);
 });
 
 test("preserves the level checkpoint on timeout and clears it on confirmed settlement", async () => {
